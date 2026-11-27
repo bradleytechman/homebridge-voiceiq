@@ -1,0 +1,39 @@
+{
+  "name": "homebridge-voiceiq",
+  "version": "1.0.0",
+  "description": "Delta VoiceIQ faucet on/off for Apple Home",
+  "displayName": "Delta VoiceIQ",
+  "type": "module",
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "config.schema.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && npx tsc",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "homebridge-plugin",
+    "voiceiq",
+    "delta",
+    "faucet",
+    "homekit"
+  ],
+  "engines": {
+    "node": ">=20",
+    "homebridge": "^1.8.0 || ^2.0.0"
+  },
+  "author": "bradleytechman",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bradleytechman/homebridge-voiceiq.git"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "homebridge": "^2.5.0",
+    "typescript": "^5.9.3"
+  }
+}

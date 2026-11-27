@@ -1,0 +1,28 @@
+{
+  "pluginAlias": "VoiceIQ",
+  "pluginType": "platform",
+  "singular": true,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Faucet name",
+        "type": "string",
+        "placeholder": "Faucet",
+        "description": "Name shown in Home when the account has one faucet."
+      },
+      "accessToken": {
+        "title": "VoiceIQ access token",
+        "type": "string",
+        "required": true,
+        "format": "password",
+        "description": "Bearer token from device.deltafaucet.com. Paste the Authorization value. It lasts about 60 days."
+      },
+      "macAddress": {
+        "title": "Faucet MAC address",
+        "type": "string",
+        "description": "Optional. Leave blank to use every faucet on the account. No colons."
+      }
+    }
+  }
+}
