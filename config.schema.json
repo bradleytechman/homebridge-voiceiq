@@ -22,6 +22,18 @@
         "title": "Faucet MAC address",
         "type": "string",
         "description": "Optional. Leave blank to use every faucet on the account. No colons."
+      },
+      "presets": {
+        "title": "Dispense presets",
+        "type": "array",
+        "description": "Each preset is a switch that runs that many milliliters. Containers saved in the Delta account are added too. Defaults are a glass (237 ml) and a coffee pot (946 ml).",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": { "title": "Name", "type": "string" },
+            "milliliters": { "title": "Milliliters", "type": "integer", "minimum": 30, "maximum": 15000 }
+          }
+        }
       }
     }
   }

@@ -1,7 +1,7 @@
 {
   "name": "homebridge-voiceiq",
-  "version": "1.0.0",
-  "description": "Delta VoiceIQ faucet on/off for Apple Home",
+  "version": "1.1.0",
+  "description": "Delta VoiceIQ gen 2 faucet for Apple Home",
   "displayName": "Delta VoiceIQ",
   "type": "module",
   "main": "dist/index.js",

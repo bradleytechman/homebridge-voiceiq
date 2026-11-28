@@ -1,8 +1,10 @@
 # homebridge-voiceiq
 
-Turns a Delta VoiceIQ faucet on and off in Apple Home.
+Controls a second-generation Delta or Brizo VoiceIQ faucet from Apple Home.
 
-The cloud API can open and close the water. It cannot set the temperature. The handle does that. Warm-up runs until the water is about 95°F and then stops, and that command is not exposed here.
+The faucet is a valve. Switches on that accessory run the other cloud commands: warm-up (runs until the water is about 95°F), the hand-wash cycle, and dispense presets. The handle still sets the temperature. There is no API to choose degrees.
+
+Set the module up in the DFC@Home app. A gen 2 module uses Bluetooth for setup. It does not appear as a Wi-Fi network.
 
 ## Install
 

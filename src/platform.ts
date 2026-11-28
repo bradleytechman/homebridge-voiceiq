@@ -7,14 +7,20 @@ import type {
   PlatformConfig,
   Service,
 } from 'homebridge';
-import { normalizeMac, VoiceIqApi, type VoiceIqDevice } from './api.js';
+import { normalizeMac, VoiceIqApi, type DispensePreset, type VoiceIqDevice } from './api.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
 interface VoiceIqConfig extends PlatformConfig {
   name?: string;
   accessToken?: string;
   macAddress?: string;
+  presets?: DispensePreset[];
 }
+
+const DEFAULT_PRESETS: DispensePreset[] = [
+  { name: 'Glass', milliliters: 237 },
+  { name: 'Coffee Pot', milliliters: 946 },
+];
 
 export class VoiceIqPlatform implements DynamicPlatformPlugin {
   private readonly accessories: PlatformAccessory[] = [];
@@ -43,8 +49,11 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
 
     const client = new VoiceIqApi(token);
     let devices: VoiceIqDevice[] = [];
+    let userId: string | undefined;
     try {
-      devices = await client.listDevices();
+      const account = await client.listDevices();
+      devices = account.devices;
+      userId = account.userId;
     } catch (err) {
       this.log.warn(`Could not list VoiceIQ faucets: ${(err as Error).message}`);
     }
@@ -64,10 +73,11 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       return;
     }
 
+    const presets = await this.loadPresets(client, userId);
     const seen = new Set<string>();
     for (const device of devices) {
       seen.add(device.mac);
-      this.registerFaucet(client, device);
+      this.registerFaucet(client, device, presets);
     }
 
     for (const accessory of this.accessories) {
@@ -79,7 +89,27 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice): void {
+  private async loadPresets(client: VoiceIqApi, userId: string | undefined): Promise<DispensePreset[]> {
+    const configured = this.config.presets?.length ? this.config.presets : DEFAULT_PRESETS;
+    const byName = new Map<string, number>();
+    for (const preset of configured) {
+      if (preset?.name?.trim() && preset.milliliters >= 30) {
+        byName.set(preset.name.trim(), Math.round(preset.milliliters));
+      }
+    }
+    if (userId) {
+      try {
+        for (const container of await client.listContainers(userId)) {
+          byName.set(container.name, container.milliliters);
+        }
+      } catch (err) {
+        this.log.warn(`Could not load VoiceIQ containers: ${(err as Error).message}`);
+      }
+    }
+    return [...byName.entries()].map(([name, milliliters]) => ({ name, milliliters }));
+  }
+
+  private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice, presets: DispensePreset[]): void {
     const uuid = this.api.hap.uuid.generate(`voiceiq:${device.mac}`);
     const existing = this.accessories.find(accessory => accessory.UUID === uuid);
     const accessory = existing ?? new this.api.platformAccessory(device.name, uuid);
@@ -92,7 +122,7 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       ?? accessory.addService(Service.AccessoryInformation);
     info
       .setCharacteristic(Characteristic.Manufacturer, 'Delta')
-      .setCharacteristic(Characteristic.Model, 'VoiceIQ')
+      .setCharacteristic(Characteristic.Model, 'VoiceIQ 2')
       .setCharacteristic(Characteristic.SerialNumber, device.mac);
 
     const valve = accessory.getService(Service.Valve) ?? accessory.addService(Service.Valve, device.name);
@@ -105,6 +135,44 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       .onSet(value => this.setActive(client, valve, device, value));
     valve.getCharacteristic(Characteristic.InUse)
       .onGet(() => this.getInUse(device.mac));
+
+    const actions = new Map<string, { name: string; run: () => Promise<void> }>();
+    actions.set('warm', {
+      name: 'Warm Up',
+      run: () => client.warmUp(device.name),
+    });
+    actions.set('handwash', {
+      name: 'Hand Wash',
+      run: () => client.handWash(),
+    });
+    for (const preset of presets) {
+      actions.set(`dispense:${preset.name}`, {
+        name: preset.name,
+        run: () => client.dispense(device.mac, preset.milliliters),
+      });
+    }
+
+    for (const service of [...accessory.services]) {
+      if (service.UUID !== Service.Switch.UUID) continue;
+      if (!service.subtype || !actions.has(service.subtype)) {
+        accessory.removeService(service);
+      }
+    }
+
+    for (const [subtype, action] of actions) {
+      const service = accessory.getServiceById(Service.Switch, subtype)
+        ?? accessory.addService(Service.Switch, action.name, subtype);
+      service.setCharacteristic(Characteristic.Name, action.name);
+      service.getCharacteristic(Characteristic.On).onSet(async (value) => {
+        if (value !== true) return;
+        this.log.info('%s: %s', action.name, device.name);
+        try {
+          await action.run();
+        } finally {
+          service.updateCharacteristic(Characteristic.On, false);
+        }
+      });
+    }
 
     if (existing) {
       this.log.info('Restored faucet: %s', device.name);
