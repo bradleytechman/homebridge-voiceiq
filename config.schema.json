@@ -33,7 +33,7 @@
         "title": "Hand Wash",
         "type": "boolean",
         "default": true,
-        "description": "Show the Hand Wash switch."
+        "description": "Show the Hand Wash switch. The Delta app cannot delete this command."
       },
       "presets": {
         "title": "Custom dispense amounts",

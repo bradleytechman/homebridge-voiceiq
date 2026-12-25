@@ -1,6 +1,6 @@
 {
   "name": "homebridge-voiceiq",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Delta VoiceIQ gen 2 faucet for Apple Home",
   "displayName": "Delta VoiceIQ",
   "type": "module",
@@ -17,6 +17,7 @@
   },
   "keywords": [
     "homebridge-plugin",
+    "supports-hap",
     "voiceiq",
     "delta",
     "faucet",
