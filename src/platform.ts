@@ -24,7 +24,8 @@ const DEFAULT_PRESETS: DispensePreset[] = [
 
 export class VoiceIqPlatform implements DynamicPlatformPlugin {
   private readonly accessories: PlatformAccessory[] = [];
-  private readonly active = new Map<string, boolean>();
+  private readonly waterOn = new Map<string, boolean>();
+  private pollTimer: NodeJS.Timeout | undefined;
 
   constructor(
     public readonly log: Logger,
@@ -41,6 +42,7 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
   }
 
   private async discover(): Promise<void> {
+    if (this.pollTimer) clearInterval(this.pollTimer);
     const token = this.config.accessToken?.trim();
     if (!token) {
       this.log.error('VoiceIQ access token is not set. Add it in the plugin settings.');
@@ -50,10 +52,12 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     const client = new VoiceIqApi(token);
     let devices: VoiceIqDevice[] = [];
     let userId: string | undefined;
+    let accountPresets: DispensePreset[] = [];
     try {
       const account = await client.listDevices();
       devices = account.devices;
       userId = account.userId;
+      accountPresets = account.presets;
     } catch (err) {
       this.log.warn(`Could not list VoiceIQ faucets: ${(err as Error).message}`);
     }
@@ -63,9 +67,7 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       : '';
     if (configuredMac) {
       const match = devices.find(device => device.mac === configuredMac);
-      devices = [{ mac: configuredMac, name: match?.name || this.config.name || 'Faucet' }];
-    } else if (devices.length === 1 && this.config.name?.trim()) {
-      devices[0].name = this.config.name.trim();
+      devices = [{ mac: configuredMac, name: match?.name || 'Faucet' }];
     }
 
     if (devices.length === 0) {
@@ -73,12 +75,16 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    const presets = await this.loadPresets(client, userId);
+    const presets = await this.loadPresets(client, userId, accountPresets);
     const seen = new Set<string>();
     for (const device of devices) {
       seen.add(device.mac);
       this.registerFaucet(client, device, presets);
     }
+    this.pollTimer = setInterval(() => {
+      void this.poll(client, devices);
+    }, 10000);
+    void this.poll(client, devices);
 
     for (const accessory of this.accessories) {
       const mac = accessory.context.mac as string | undefined;
@@ -89,15 +95,20 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private async loadPresets(client: VoiceIqApi, userId: string | undefined): Promise<DispensePreset[]> {
-    const configured = this.config.presets?.length ? this.config.presets : DEFAULT_PRESETS;
+  private async loadPresets(
+    client: VoiceIqApi,
+    userId: string | undefined,
+    accountPresets: DispensePreset[],
+  ): Promise<DispensePreset[]> {
     const byName = new Map<string, number>();
-    for (const preset of configured) {
+    const configured = this.config.presets?.length ? this.config.presets : accountPresets;
+    const source = configured.length ? configured : DEFAULT_PRESETS;
+    for (const preset of source) {
       if (preset?.name?.trim() && preset.milliliters >= 30) {
         byName.set(preset.name.trim(), Math.round(preset.milliliters));
       }
     }
-    if (userId) {
+    if (userId && accountPresets.length === 0) {
       try {
         for (const container of await client.listContainers(userId)) {
           byName.set(container.name, container.milliliters);
@@ -107,6 +118,23 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       }
     }
     return [...byName.entries()].map(([name, milliliters]) => ({ name, milliliters }));
+  }
+
+  private async poll(client: VoiceIqApi, devices: VoiceIqDevice[]): Promise<void> {
+    for (const device of devices) {
+      try {
+        const on = await client.getWaterOn(device.mac);
+        if (on === undefined || on === this.waterOn.get(device.mac)) continue;
+        this.waterOn.set(device.mac, on);
+        this.log.info('%s is %s', device.name, on ? 'running' : 'off');
+        const uuid = this.api.hap.uuid.generate(`voiceiq:${device.mac}`);
+        const accessory = this.accessories.find(item => item.UUID === uuid);
+        const valve = accessory?.getService(this.api.hap.Service.Valve);
+        if (valve) this.publishValve(valve, on);
+      } catch (err) {
+        this.log.debug(`Could not read ${device.name}: ${(err as Error).message}`);
+      }
+    }
   }
 
   private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice, presets: DispensePreset[]): void {
@@ -128,7 +156,8 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     const valve = accessory.getService(Service.Valve) ?? accessory.addService(Service.Valve, device.name);
     valve
       .setCharacteristic(Characteristic.ValveType, Characteristic.ValveType.WATER_FAUCET)
-      .setCharacteristic(Characteristic.Name, device.name);
+      .setCharacteristic(Characteristic.Name, device.name)
+      .setCharacteristic(Characteristic.ConfiguredName, device.name);
 
     valve.getCharacteristic(Characteristic.Active)
       .onGet(() => this.getActive(device.mac))
@@ -162,7 +191,9 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     for (const [subtype, action] of actions) {
       const service = accessory.getServiceById(Service.Switch, subtype)
         ?? accessory.addService(Service.Switch, action.name, subtype);
-      service.setCharacteristic(Characteristic.Name, action.name);
+      service
+        .setCharacteristic(Characteristic.Name, action.name)
+        .setCharacteristic(Characteristic.ConfiguredName, action.name);
       service.getCharacteristic(Characteristic.On).onSet(async (value) => {
         if (value !== true) return;
         this.log.info('%s: %s', action.name, device.name);
@@ -186,16 +217,28 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
 
   private getActive(mac: string): CharacteristicValue {
     const { Characteristic } = this.api.hap;
-    return this.active.get(mac)
+    return this.waterOn.get(mac)
       ? Characteristic.Active.ACTIVE
       : Characteristic.Active.INACTIVE;
   }
 
   private getInUse(mac: string): CharacteristicValue {
     const { Characteristic } = this.api.hap;
-    return this.active.get(mac)
+    return this.waterOn.get(mac)
       ? Characteristic.InUse.IN_USE
       : Characteristic.InUse.NOT_IN_USE;
+  }
+
+  private publishValve(valve: Service, on: boolean): void {
+    const { Characteristic } = this.api.hap;
+    valve.updateCharacteristic(
+      Characteristic.Active,
+      on ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE,
+    );
+    valve.updateCharacteristic(
+      Characteristic.InUse,
+      on ? Characteristic.InUse.IN_USE : Characteristic.InUse.NOT_IN_USE,
+    );
   }
 
   private async setActive(
@@ -204,14 +247,19 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     device: VoiceIqDevice,
     value: CharacteristicValue,
   ): Promise<void> {
-    const { Characteristic } = this.api.hap;
-    const on = value === Characteristic.Active.ACTIVE;
+    const on = value === this.api.hap.Characteristic.Active.ACTIVE;
+    if (this.waterOn.get(device.mac) === on) {
+      this.publishValve(valve, on);
+      return;
+    }
+    this.waterOn.set(device.mac, on);
+    this.publishValve(valve, on);
     this.log.info('%s water: %s', on ? 'Opening' : 'Closing', device.name);
-    await client.setWater(device.mac, on);
-    this.active.set(device.mac, on);
-    valve.updateCharacteristic(
-      Characteristic.InUse,
-      on ? Characteristic.InUse.IN_USE : Characteristic.InUse.NOT_IN_USE,
-    );
+    try {
+      await client.setWater(device.mac, on);
+    } catch (err) {
+      this.waterOn.delete(device.mac);
+      throw err;
+    }
   }
 }

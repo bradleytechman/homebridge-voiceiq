@@ -19,14 +19,21 @@ export interface DispensePreset {
 export class VoiceIqApi {
   constructor(private readonly accessToken: string) {}
 
-  async listDevices(): Promise<{ devices: VoiceIqDevice[]; userId?: string }> {
+  async listDevices(): Promise<{ devices: VoiceIqDevice[]; userId?: string; presets: DispensePreset[] }> {
     const body = await this.request('GET', '/api/user/v2/UserInfo');
     const found = new Map<string, string>();
     collectDevices(body, found);
     return {
       devices: [...found.entries()].map(([mac, name]) => ({ mac, name })),
       userId: findUserId(body),
+      presets: presetsFromAccount(body),
     };
+  }
+
+  async getWaterOn(mac: string): Promise<boolean | undefined> {
+    const body = await this.request('POST', '/api/device/v2/getDeviceByMacAddress', { macAddress: mac });
+    if (!body || typeof body !== 'object' || !('waterState' in body)) return undefined;
+    return waterStateOn((body as { waterState?: unknown }).waterState);
   }
 
   async listContainers(userId: string): Promise<DispensePreset[]> {
@@ -112,6 +119,50 @@ export function normalizeMac(value: string): string {
 function isMac(value: string): boolean {
   const hex = normalizeMac(value);
   return hex.length === 12 && /^[0-9A-F]+$/.test(hex);
+}
+
+export function waterStateOn(value: unknown): boolean | undefined {
+  if (value === 1 || value === true) return true;
+  if (value === 0 || value === false) return false;
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (text === 'on' || text === '1') return true;
+    if (text === 'off' || text === '0') return false;
+  }
+  return undefined;
+}
+
+export function presetsFromAccount(body: unknown): DispensePreset[] {
+  if (!body || typeof body !== 'object' || !('containers' in body)) return [];
+  const containers = (body as { containers?: unknown }).containers;
+  if (!Array.isArray(containers)) return [];
+  const presets: DispensePreset[] = [];
+  for (const item of containers) {
+    if (!item || typeof item !== 'object') continue;
+    const container = item as { name?: unknown; amount?: unknown; units?: unknown; isEmpty?: unknown };
+    if (container.isEmpty === true) continue;
+    if (typeof container.name !== 'string' || !container.name.trim() || container.name.trim() === 'Add New') continue;
+    if (typeof container.amount !== 'number') continue;
+    const milliliters = toMilliliters(container.amount, typeof container.units === 'string' ? container.units : '');
+    if (milliliters === undefined) continue;
+    presets.push({ name: container.name.trim(), milliliters });
+  }
+  return presets;
+}
+
+function toMilliliters(amount: number, units: string): number | undefined {
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  const unit = units.trim().toLowerCase();
+  let milliliters = amount;
+  if (unit.startsWith('ounce')) milliliters = amount * 29.5735;
+  else if (unit.startsWith('cup')) milliliters = amount * 236.588;
+  else if (unit.startsWith('gallon')) milliliters = amount * 3785.41;
+  else if (unit === 'l' || unit.startsWith('liter')) milliliters = amount * 1000;
+  else if (unit.includes('milli')) milliliters = amount;
+  else return undefined;
+  const rounded = Math.round(milliliters);
+  if (rounded < 30 || rounded > 20000) return undefined;
+  return rounded;
 }
 
 export function findUserId(value: unknown): string | undefined {
