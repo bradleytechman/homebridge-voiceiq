@@ -14,6 +14,7 @@ export interface VoiceIqDevice {
 export interface DispensePreset {
   name: string;
   milliliters: number;
+  enabled?: boolean;
 }
 
 export class VoiceIqApi {

@@ -15,6 +15,12 @@ interface VoiceIqConfig extends PlatformConfig {
   accessToken?: string;
   macAddress?: string;
   presets?: DispensePreset[];
+  warmUp?: boolean;
+  handWash?: boolean;
+  glass?: boolean;
+  coffeePot?: boolean;
+  sink?: boolean;
+  hidePresets?: string[];
 }
 
 const DEFAULT_PRESETS: DispensePreset[] = [
@@ -98,12 +104,18 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     accountPresets: DispensePreset[],
   ): Promise<DispensePreset[]> {
     const byName = new Map<string, number>();
-    const configured = this.config.presets?.length ? this.config.presets : accountPresets;
-    const source = configured.length ? configured : DEFAULT_PRESETS;
-    for (const preset of source) {
-      if (preset?.name?.trim() && preset.milliliters >= 30) {
-        byName.set(preset.name.trim(), Math.round(preset.milliliters));
-      }
+    const hidden = new Set(
+      (this.config.hidePresets ?? []).map(name => name.trim().toLowerCase()).filter(Boolean),
+    );
+    const source = accountPresets.length ? accountPresets : DEFAULT_PRESETS;
+    for (const preset of [...source, ...(this.config.presets ?? [])]) {
+      if (!preset?.name?.trim() || preset.milliliters < 30) continue;
+      const name = preset.name.trim();
+      if (preset.enabled === false) hidden.add(name.toLowerCase());
+      else byName.set(name, Math.round(preset.milliliters));
+    }
+    for (const name of [...byName.keys()]) {
+      if (hidden.has(name.toLowerCase()) || !this.presetEnabled(name)) byName.delete(name);
     }
     if (userId && accountPresets.length === 0) {
       try {
@@ -115,6 +127,16 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       }
     }
     return [...byName.entries()].map(([name, milliliters]) => ({ name, milliliters }));
+  }
+
+  private presetEnabled(name: string): boolean {
+    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const flags: Record<string, boolean | undefined> = {
+      glass: this.config.glass,
+      coffeepot: this.config.coffeePot,
+      sink: this.config.sink,
+    };
+    return flags[key] !== false;
   }
 
   private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice, presets: DispensePreset[]): void {
@@ -146,14 +168,18 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       .onGet(() => this.getInUse(device.mac));
 
     const actions = new Map<string, { name: string; run: () => Promise<void> }>();
-    actions.set('warm', {
-      name: 'Warm Up',
-      run: () => client.warmUp(device.name),
-    });
-    actions.set('handwash', {
-      name: 'Hand Wash',
-      run: () => client.handWash(),
-    });
+    if (this.config.warmUp !== false) {
+      actions.set('warm', {
+        name: 'Warm Up',
+        run: () => client.warmUp(device.name),
+      });
+    }
+    if (this.config.handWash !== false) {
+      actions.set('handwash', {
+        name: 'Hand Wash',
+        run: () => client.handWash(),
+      });
+    }
     for (const preset of presets) {
       actions.set(`dispense:${preset.name}`, {
         name: preset.name,
