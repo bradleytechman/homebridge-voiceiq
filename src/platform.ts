@@ -25,7 +25,9 @@ const DEFAULT_PRESETS: DispensePreset[] = [
 export class VoiceIqPlatform implements DynamicPlatformPlugin {
   private readonly accessories: PlatformAccessory[] = [];
   private readonly waterOn = new Map<string, boolean>();
-  private pollTimer: NodeJS.Timeout | undefined;
+  private readonly running = new Map<string, string>();
+  private readonly quiet = new Set<string>();
+  private readonly recent = new Map<string, number>();
 
   constructor(
     public readonly log: Logger,
@@ -42,7 +44,6 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
   }
 
   private async discover(): Promise<void> {
-    if (this.pollTimer) clearInterval(this.pollTimer);
     const token = this.config.accessToken?.trim();
     if (!token) {
       this.log.error('VoiceIQ access token is not set. Add it in the plugin settings.');
@@ -81,10 +82,6 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       seen.add(device.mac);
       this.registerFaucet(client, device, presets);
     }
-    this.pollTimer = setInterval(() => {
-      void this.poll(client, devices);
-    }, 10000);
-    void this.poll(client, devices);
 
     for (const accessory of this.accessories) {
       const mac = accessory.context.mac as string | undefined;
@@ -118,23 +115,6 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       }
     }
     return [...byName.entries()].map(([name, milliliters]) => ({ name, milliliters }));
-  }
-
-  private async poll(client: VoiceIqApi, devices: VoiceIqDevice[]): Promise<void> {
-    for (const device of devices) {
-      try {
-        const on = await client.getWaterOn(device.mac);
-        if (on === undefined || on === this.waterOn.get(device.mac)) continue;
-        this.waterOn.set(device.mac, on);
-        this.log.info('%s is %s', device.name, on ? 'running' : 'off');
-        const uuid = this.api.hap.uuid.generate(`voiceiq:${device.mac}`);
-        const accessory = this.accessories.find(item => item.UUID === uuid);
-        const valve = accessory?.getService(this.api.hap.Service.Valve);
-        if (valve) this.publishValve(valve, on);
-      } catch (err) {
-        this.log.debug(`Could not read ${device.name}: ${(err as Error).message}`);
-      }
-    }
   }
 
   private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice, presets: DispensePreset[]): void {
@@ -194,14 +174,28 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       service
         .setCharacteristic(Characteristic.Name, action.name)
         .setCharacteristic(Characteristic.ConfiguredName, action.name);
-      service.getCharacteristic(Characteristic.On).onSet(async (value) => {
-        if (value !== true) return;
-        this.log.info('%s: %s', action.name, device.name);
-        try {
-          await action.run();
-        } finally {
-          service.updateCharacteristic(Characteristic.On, false);
+      const onChar = service.getCharacteristic(Characteristic.On);
+      onChar.updateValue(false);
+      onChar.onSet(async (value) => {
+        if (this.quiet.has(device.mac)) return;
+        const turnOn = value === true;
+        if (!turnOn) {
+          if (this.running.get(device.mac) !== subtype) return;
+          this.log.info('Stopping %s', action.name);
+          this.running.delete(device.mac);
+          this.markWater(accessory, valve, device.mac, false);
+          await client.setWater(device.mac, false);
+          return;
         }
+        const key = `${device.mac}:${subtype}`;
+        const now = Date.now();
+        if (now - (this.recent.get(key) ?? 0) < 1000) return;
+        this.recent.set(key, now);
+        this.log.info('%s: %s', action.name, device.name);
+        this.running.set(device.mac, subtype);
+        this.markWater(accessory, valve, device.mac, true);
+        this.setActionSwitches(accessory, subtype);
+        await action.run();
       });
     }
 
@@ -229,16 +223,36 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       : Characteristic.InUse.NOT_IN_USE;
   }
 
-  private publishValve(valve: Service, on: boolean): void {
+  private markWater(accessory: PlatformAccessory, valve: Service, mac: string, on: boolean): void {
     const { Characteristic } = this.api.hap;
-    valve.updateCharacteristic(
-      Characteristic.Active,
-      on ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE,
-    );
-    valve.updateCharacteristic(
-      Characteristic.InUse,
-      on ? Characteristic.InUse.IN_USE : Characteristic.InUse.NOT_IN_USE,
-    );
+    this.waterOn.set(mac, on);
+    if (!on) this.running.delete(mac);
+    const apply = () => {
+      this.quiet.add(mac);
+      valve.updateCharacteristic(
+        Characteristic.Active,
+        on ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE,
+      );
+      valve.updateCharacteristic(
+        Characteristic.InUse,
+        on ? Characteristic.InUse.IN_USE : Characteristic.InUse.NOT_IN_USE,
+      );
+      if (!on) this.setActionSwitches(accessory, undefined);
+    };
+    apply();
+    setTimeout(apply, 300);
+    setTimeout(() => this.quiet.delete(mac), 600);
+  }
+
+  private setActionSwitches(accessory: PlatformAccessory, activeSubtype: string | undefined): void {
+    const { Characteristic, Service } = this.api.hap;
+    const mac = accessory.context.mac as string;
+    this.quiet.add(mac);
+    for (const service of accessory.services) {
+      if (service.UUID !== Service.Switch.UUID || !service.subtype) continue;
+      service.updateCharacteristic(Characteristic.On, service.subtype === activeSubtype);
+    }
+    this.quiet.delete(mac);
   }
 
   private async setActive(
@@ -247,14 +261,16 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     device: VoiceIqDevice,
     value: CharacteristicValue,
   ): Promise<void> {
+    if (this.quiet.has(device.mac)) return;
     const on = value === this.api.hap.Characteristic.Active.ACTIVE;
+    const accessory = this.accessories.find(item => item.context.mac === device.mac);
     if (this.waterOn.get(device.mac) === on) {
-      this.publishValve(valve, on);
+      if (accessory) this.markWater(accessory, valve, device.mac, on);
       return;
     }
-    this.waterOn.set(device.mac, on);
-    this.publishValve(valve, on);
     this.log.info('%s water: %s', on ? 'Opening' : 'Closing', device.name);
+    if (accessory) this.markWater(accessory, valve, device.mac, on);
+    else this.waterOn.set(device.mac, on);
     try {
       await client.setWater(device.mac, on);
     } catch (err) {
