@@ -17,16 +17,7 @@ interface VoiceIqConfig extends PlatformConfig {
   presets?: DispensePreset[];
   warmUp?: boolean;
   handWash?: boolean;
-  glass?: boolean;
-  coffeePot?: boolean;
-  sink?: boolean;
-  hidePresets?: string[];
 }
-
-const DEFAULT_PRESETS: DispensePreset[] = [
-  { name: 'Glass', milliliters: 237 },
-  { name: 'Coffee Pot', milliliters: 946 },
-];
 
 export class VoiceIqPlatform implements DynamicPlatformPlugin {
   private readonly accessories: PlatformAccessory[] = [];
@@ -58,13 +49,9 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
 
     const client = new VoiceIqApi(token);
     let devices: VoiceIqDevice[] = [];
-    let userId: string | undefined;
-    let accountPresets: DispensePreset[] = [];
     try {
       const account = await client.listDevices();
       devices = account.devices;
-      userId = account.userId;
-      accountPresets = account.presets;
     } catch (err) {
       this.log.warn(`Could not list VoiceIQ faucets: ${(err as Error).message}`);
     }
@@ -82,7 +69,7 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    const presets = await this.loadPresets(client, userId, accountPresets);
+    const presets = this.loadPresets();
     const seen = new Set<string>();
     for (const device of devices) {
       seen.add(device.mac);
@@ -98,45 +85,13 @@ export class VoiceIqPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private async loadPresets(
-    client: VoiceIqApi,
-    userId: string | undefined,
-    accountPresets: DispensePreset[],
-  ): Promise<DispensePreset[]> {
+  private loadPresets(): DispensePreset[] {
     const byName = new Map<string, number>();
-    const hidden = new Set(
-      (this.config.hidePresets ?? []).map(name => name.trim().toLowerCase()).filter(Boolean),
-    );
-    const source = accountPresets.length ? accountPresets : DEFAULT_PRESETS;
-    for (const preset of [...source, ...(this.config.presets ?? [])]) {
-      if (!preset?.name?.trim() || preset.milliliters < 30) continue;
-      const name = preset.name.trim();
-      if (preset.enabled === false) hidden.add(name.toLowerCase());
-      else byName.set(name, Math.round(preset.milliliters));
-    }
-    for (const name of [...byName.keys()]) {
-      if (hidden.has(name.toLowerCase()) || !this.presetEnabled(name)) byName.delete(name);
-    }
-    if (userId && accountPresets.length === 0) {
-      try {
-        for (const container of await client.listContainers(userId)) {
-          byName.set(container.name, container.milliliters);
-        }
-      } catch (err) {
-        this.log.warn(`Could not load VoiceIQ containers: ${(err as Error).message}`);
-      }
+    for (const preset of this.config.presets ?? []) {
+      if (!preset?.name?.trim() || preset.milliliters < 30 || preset.enabled === false) continue;
+      byName.set(preset.name.trim(), Math.round(preset.milliliters));
     }
     return [...byName.entries()].map(([name, milliliters]) => ({ name, milliliters }));
-  }
-
-  private presetEnabled(name: string): boolean {
-    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const flags: Record<string, boolean | undefined> = {
-      glass: this.config.glass,
-      coffeepot: this.config.coffeePot,
-      sink: this.config.sink,
-    };
-    return flags[key] !== false;
   }
 
   private registerFaucet(client: VoiceIqApi, device: VoiceIqDevice, presets: DispensePreset[]): void {

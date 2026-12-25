@@ -35,34 +35,10 @@
         "default": true,
         "description": "Show the Hand Wash switch."
       },
-      "glass": {
-        "title": "Glass",
-        "type": "boolean",
-        "default": true,
-        "description": "Show the Glass preset from the Delta account."
-      },
-      "coffeePot": {
-        "title": "Coffee Pot",
-        "type": "boolean",
-        "default": true,
-        "description": "Show the Coffee Pot preset from the Delta account."
-      },
-      "sink": {
-        "title": "Sink",
-        "type": "boolean",
-        "default": true,
-        "description": "Show the Sink preset from the Delta account."
-      },
-      "hidePresets": {
-        "title": "Hide other presets",
-        "type": "array",
-        "description": "Names of any other account containers to leave out of Home.",
-        "items": { "type": "string", "title": "Preset name" }
-      },
       "presets": {
         "title": "Custom dispense amounts",
         "type": "array",
-        "description": "Optional extra pours, or a new amount for a preset with the same name. Home cannot type an amount on the tile. 30 to 15000 milliliters.",
+        "description": "Optional pours. Home cannot type an amount on the tile. 30 to 15000 milliliters.",
         "items": {
           "type": "object",
           "properties": {
